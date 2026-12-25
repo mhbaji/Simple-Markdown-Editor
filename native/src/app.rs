@@ -12,7 +12,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 use crate::{
     doc::{Document, SaveError, is_text_file, join_relative},
     highlight, preview,
-    tree::Tree,
+    tree::{Action, Tree},
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -122,9 +122,11 @@ impl App {
                 _ => egui::ThemePreference::System,
             });
             app.sidebar = s.get_string("sidebar").as_deref() != Some("0");
-            if let Some(root) = s.get_string("folder").map(PathBuf::from) {
+            // "folder" adalah kunci versi lama yang hanya menyimpan satu folder.
+            let folders = s.get_string("folders").or_else(|| s.get_string("folder"));
+            for root in folders.unwrap_or_default().lines().map(PathBuf::from) {
                 if root.is_dir() {
-                    app.tree.open(root);
+                    app.tree.add(root);
                 }
             }
         }
@@ -143,7 +145,7 @@ impl App {
     fn open_path(&mut self, path: PathBuf) {
         let path = std::path::absolute(&path).unwrap_or(path);
         if path.is_dir() {
-            self.tree.open(path);
+            self.tree.add(path);
             self.sidebar = true;
             return;
         }
@@ -180,7 +182,8 @@ impl App {
     }
 
     fn pick_folder(&mut self) {
-        if let Some(p) = rfd::FileDialog::new().pick_folder() {
+        // Bisa memilih beberapa folder sekaligus.
+        for p in rfd::FileDialog::new().pick_folders().unwrap_or_default() {
             self.open_path(p);
         }
     }
@@ -196,7 +199,7 @@ impl App {
                 let mut dialog = rfd::FileDialog::new()
                     .add_filter("Markdown", crate::doc::TEXT_EXT)
                     .set_file_name(format!("{}{}", doc.name(), if doc.path.is_none() { ".md" } else { "" }));
-                if let Some(dir) = &self.tree.root {
+                if let Some(dir) = self.tree.root_for(doc.path.as_deref()) {
                     dialog = dialog.set_directory(dir);
                 }
                 match dialog.save_file() {
@@ -390,7 +393,7 @@ impl App {
             if ui.button("Buka file").on_hover_text("Ctrl+O").clicked() {
                 self.pick_files();
             }
-            if ui.button("Buka folder").on_hover_text("Ctrl+Shift+O").clicked() {
+            if ui.button("Tambah folder").on_hover_text("Ctrl+Shift+O").clicked() {
                 self.pick_folder();
             }
             if ui.button("Simpan").on_hover_text("Ctrl+S, Simpan sebagai: Ctrl+Shift+S").clicked() {
@@ -434,24 +437,21 @@ impl App {
     }
 
     fn explorer(&mut self, ui: &mut egui::Ui) {
-        let Some(root) = self.tree.root.clone() else {
-            ui.add_space(8.0);
-            ui.label("Belum ada folder.");
-            if ui.button("Buka folder").clicked() {
+        ui.horizontal(|ui| {
+            if ui.button("+ Folder").on_hover_text("Ctrl+Shift+O").clicked() {
                 self.pick_folder();
             }
-            return;
-        };
-        ui.horizontal(|ui| {
-            let name = root.file_name().map_or_else(|| root.to_string_lossy(), |n| n.to_string_lossy());
-            ui.strong(name).on_hover_text(root.to_string_lossy());
-            if ui.small_button("Muat ulang").clicked() {
+            if ui.button("Muat ulang").clicked() {
                 self.tree.refresh();
             }
         });
         ui.separator();
+        if self.tree.roots.is_empty() {
+            ui.label("Belum ada folder.");
+            return;
+        }
         let active = self.docs.get(self.active).and_then(|d| d.path.clone());
-        let clicked = egui::ScrollArea::both()
+        let action = egui::ScrollArea::both()
             .id_salt("tree")
             .auto_shrink([false, false])
             .show(ui, |ui| {
@@ -459,8 +459,10 @@ impl App {
                 self.tree.show(ui, active.as_deref())
             })
             .inner;
-        if let Some(p) = clicked {
-            self.open_path(p);
+        match action {
+            Some(Action::Open(p)) => self.open_path(p),
+            Some(Action::Remove(p)) => self.tree.remove(&p),
+            None => {}
         }
     }
 
@@ -752,7 +754,7 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             if self.docs.is_empty() {
                 ui.centered_and_justified(|ui| {
-                    ui.weak("Buka file (Ctrl+O), buka folder (Ctrl+Shift+O), atau seret ke sini.");
+                    ui.weak("Buka file (Ctrl+O), tambah folder (Ctrl+Shift+O), atau seret ke sini.");
                 });
             } else if self.mode == Mode::Read {
                 self.preview(ui);
@@ -788,9 +790,8 @@ impl eframe::App for App {
         };
         storage.set_string("theme", theme.into());
         storage.set_string("sidebar", if self.sidebar { "1" } else { "0" }.into());
-        if let Some(root) = &self.tree.root {
-            storage.set_string("folder", root.to_string_lossy().into_owned());
-        }
+        let folders: Vec<_> = self.tree.roots.iter().map(|r| r.to_string_lossy()).collect();
+        storage.set_string("folders", folders.join("\n"));
     }
 
     fn persist_egui_memory(&self) -> bool {

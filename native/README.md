@@ -11,14 +11,14 @@ File `.exe` bisa disalin ke mana saja. Agar klik dua kali membuka `.md`:
 klik kanan file, Buka dengan, Pilih aplikasi lain, pilih `simple-md.exe`, lalu "Selalu".
 
 ## Fitur
-- Banyak tab, buka folder dengan pohon direktori, seret-lepas file atau folder
+- Banyak tab, beberapa folder sekaligus dengan pohon direktori, seret-lepas file atau folder
 - Mode Baca, Berdampingan, Edit; nomor baris; cari dan ganti
 - Simpan mempertahankan CRLF/BOM dan memperingatkan perubahan dari luar
 
 ## Pintasan
 | Tombol | Fungsi |
 |---|---|
-| Ctrl+N / O / Shift+O | Baru, buka file, buka folder |
+| Ctrl+N / O / Shift+O | Baru, buka file, tambah folder |
 | Ctrl+S / Shift+S | Simpan, simpan sebagai |
 | Ctrl+W / Ctrl+Tab | Tutup tab, pindah tab |
 | Ctrl+1 / 2 / 3 | Baca, berdampingan, edit |
