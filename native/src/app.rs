@@ -386,29 +386,69 @@ impl App {
     // ---------- Tampilan ----------
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
+        // Di jendela sempit cukup ikon; namanya muncul saat disorot.
+        let compact = ui.available_width() < 900.0;
+        let dirty = self.docs.get(self.active).is_some_and(Document::dirty);
+        let has_doc = !self.docs.is_empty();
         ui.horizontal(|ui| {
-            if ui.button("Baru").on_hover_text("Ctrl+N").clicked() {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 5.0);
+            ui.spacing_mut().interact_size.y = 30.0;
+
+            if tool_button(ui, "➕", "Baru", "Ctrl+N", compact, false).clicked() {
                 self.new_doc();
             }
-            if ui.button("Buka file").on_hover_text("Ctrl+O").clicked() {
+            if tool_button(ui, "📄", "Buka", "Buka file (Ctrl+O)", compact, false).clicked() {
                 self.pick_files();
             }
-            if ui.button("Tambah folder").on_hover_text("Ctrl+Shift+O").clicked() {
+            if tool_button(ui, "📂", "Folder", "Tambah folder (Ctrl+Shift+O)", compact, false).clicked() {
                 self.pick_folder();
             }
-            if ui.button("Simpan").on_hover_text("Ctrl+S, Simpan sebagai: Ctrl+Shift+S").clicked() {
-                self.save(self.active, false, false);
+            ui.add_enabled_ui(has_doc, |ui| {
+                let tip = "Simpan (Ctrl+S), Simpan sebagai (Ctrl+Shift+S)";
+                if tool_button(ui, "💾", "Simpan", tip, compact, dirty).clicked() {
+                    self.save(self.active, false, false);
+                }
+            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
+            if tool_button(ui, "🗀", "Explorer", "Tampilkan Explorer (Ctrl+Shift+E)", compact, self.sidebar).clicked() {
+                self.sidebar = !self.sidebar;
             }
-            ui.separator();
-            ui.toggle_value(&mut self.sidebar, "Explorer").on_hover_text("Ctrl+Shift+E");
-            ui.separator();
-            ui.selectable_value(&mut self.mode, Mode::Read, "Baca").on_hover_text("Ctrl+1");
-            ui.selectable_value(&mut self.mode, Mode::Split, "Berdampingan").on_hover_text("Ctrl+2");
-            ui.selectable_value(&mut self.mode, Mode::Edit, "Edit").on_hover_text("Ctrl+3");
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::widgets::global_theme_preference_buttons(ui);
+                let dark = ui.visuals().dark_mode;
+                let (icon, tip) = if dark { ("☀", "Tema terang") } else { ("🌙", "Tema gelap") };
+                if tool_button(ui, icon, "", tip, true, false).clicked() {
+                    ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
+                }
+                ui.add_space(8.0);
+                self.mode_switch(ui, compact);
             });
         });
+    }
+
+    /// Tiga mode dalam satu bingkai. Dipanggil dari tata letak kanan-ke-kiri.
+    fn mode_switch(&mut self, ui: &mut egui::Ui, compact: bool) {
+        egui::Frame::NONE
+            .fill(ui.visuals().extreme_bg_color)
+            .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+            .corner_radius(9.0)
+            .inner_margin(2.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.spacing_mut().interact_size.y = 26.0;
+                for (mode, icon, name, tip) in [
+                    (Mode::Edit, "✏", "Edit", "Ctrl+3"),
+                    (Mode::Split, "📑", "Berdampingan", "Ctrl+2"),
+                    (Mode::Read, "📖", "Baca", "Ctrl+1"),
+                ] {
+                    if tool_button(ui, icon, name, tip, compact, self.mode == mode).clicked() {
+                        self.mode = mode;
+                    }
+                }
+            });
     }
 
     fn tabs(&mut self, ui: &mut egui::Ui) {
@@ -696,6 +736,26 @@ impl App {
     }
 }
 
+/// Tombol toolbar: ikon dan nama, tanpa bingkai, berwarna penuh bila aktif.
+fn tool_button(
+    ui: &mut egui::Ui,
+    icon: &str,
+    name: &str,
+    tip: &str,
+    compact: bool,
+    active: bool,
+) -> egui::Response {
+    let text = if compact { icon.to_owned() } else { format!("{icon}  {name}") };
+    let text = egui::RichText::new(text);
+    let button = if active {
+        egui::Button::new(text.color(egui::Color32::WHITE)).fill(egui::Color32::from_rgb(31, 111, 196))
+    } else {
+        egui::Button::new(text).frame_when_inactive(false)
+    }
+    .corner_radius(7.0);
+    ui.add(button.min_size(egui::vec2(32.0, 0.0))).on_hover_text(tip)
+}
+
 fn byte_at(text: &str, chars: usize) -> usize {
     text.char_indices().nth(chars).map_or(text.len(), |(i, _)| i)
 }
@@ -716,7 +776,8 @@ impl eframe::App for App {
 
         self.shortcuts(&ctx);
 
-        egui::Panel::top("toolbar").show(ui, |ui| self.toolbar(ui));
+        let bar = egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(10, 7));
+        egui::Panel::top("toolbar").frame(bar).show(ui, |ui| self.toolbar(ui));
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.horizontal(|ui| match self.docs.get(self.active) {
                 Some(d) => {
@@ -745,10 +806,13 @@ impl eframe::App for App {
             }
         }
         if self.mode == Mode::Split && !self.docs.is_empty() {
-            let half = ui.available_width() / 2.0;
+            let width = ui.available_width();
+            let half = width / 2.0;
             egui::Panel::right("split")
                 .resizable(true)
                 .default_size(half)
+                // Sisakan ruang untuk editor saat jendela diperkecil.
+                .max_size((width - 240.0).max(160.0))
                 .show(ui, |ui| self.preview(ui));
         }
         egui::CentralPanel::default().show(ui, |ui| {
