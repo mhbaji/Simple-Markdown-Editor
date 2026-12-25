@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Simple Editor Markdown</title>
+</head>
+<body data-mode="split">
+  <header id="toolbar">
+    <button id="btn-new" title="Baru (Ctrl+N)">Baru</button>
+    <button id="btn-open" title="Buka (Ctrl+O)">Buka</button>
+    <button id="btn-save" title="Simpan (Ctrl+S). Simpan sebagai: Ctrl+Shift+S">Simpan</button>
+    <span id="filename"></span>
+    <div id="modes" role="group" aria-label="Mode tampilan">
+      <button data-mode="read" title="Ctrl+1">Baca</button>
+      <button data-mode="split" title="Ctrl+2">Berdampingan</button>
+      <button data-mode="edit" title="Ctrl+3">Edit</button>
+    </div>
+    <button id="btn-toc" title="Daftar isi (Ctrl+Shift+O)">Daftar isi</button>
+    <button id="btn-print" title="Cetak atau simpan PDF (Ctrl+P)">Cetak</button>
+    <button id="btn-theme" title="Ganti tema terang/gelap">Tema</button>
+  </header>
+  <main>
+    <nav id="toc" hidden></nav>
+    <section id="editor"></section>
+    <section id="preview" tabindex="0"><article id="content"></article></section>
+  </main>
+  <footer id="status"><span id="notice" role="status"></span><span id="counts"></span><span id="eol"></span></footer>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
