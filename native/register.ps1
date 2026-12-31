@@ -15,6 +15,7 @@ $progId = 'SimpleEditorMarkdown.File'
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\SimpleEditorMarkdown'
 $target = Join-Path $dir 'simple-md.exe'
 $hkcu = [Microsoft.Win32.Registry]::CurrentUser
+$shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) "$appName.lnk"
 
 function Set-Key($path, $name, $value) {
     $key = $hkcu.CreateSubKey($path)   # tidak menghapus isi yang sudah ada
@@ -32,6 +33,7 @@ if ($Remove) {
     $hkcu.DeleteSubKeyTree('Software\SimpleEditorMarkdown', $false)
     $key = $hkcu.OpenSubKey('Software\RegisteredApplications', $true)
     if ($key) { $key.DeleteValue($appName, $false); $key.Close() }
+    if (Test-Path $shortcut) { Remove-Item $shortcut }
     Write-Host "Pendaftaran dilepas. File program di $dir bisa dihapus manual."
     return
 }
@@ -57,5 +59,13 @@ foreach ($ext in $exts) {
 }
 Set-Key 'Software\RegisteredApplications' $appName 'Software\SimpleEditorMarkdown\Capabilities'
 
+# Pintasan di Start Menu.
+$link = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+$link.TargetPath = $target
+$link.WorkingDirectory = $env:USERPROFILE
+$link.Description = 'Editor teks ringan'
+$link.Save()
+
 Write-Host "Terpasang di $target"
+Write-Host "Pintasan Start Menu: $shortcut"
 Write-Host "Sekarang pilih sendiri sebagai default di Settings > Apps > Default apps > $appName."
