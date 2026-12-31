@@ -10,6 +10,11 @@ Jangan menilai RAM dari `cargo run` tanpa `--release`.
 File `.exe` bisa disalin ke mana saja. Agar klik dua kali membuka suatu jenis file:
 klik kanan file, Buka dengan, Pilih aplikasi lain, pilih `simple-md.exe`, lalu "Selalu".
 
+## Jadikan aplikasi default
+    cargo build --release
+    powershell -ExecutionPolicy Bypass -File register.ps1
+Lalu pilih di Settings > Apps > Default apps. Jalankan lagi setelah build ulang.
+
 ## Fitur
 - Membuka semua file teks (UTF-8 dan UTF-16); file biner ditolak
 - Pratinjau: Markdown, HTML (disederhanakan), SVG, CSV/TSV (tabel), JSON (dirapikan)
