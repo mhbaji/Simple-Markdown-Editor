@@ -7,13 +7,61 @@ use std::{
     time::SystemTime,
 };
 
-pub const TEXT_EXT: &[&str] = &["md", "markdown", "mdx", "txt"];
 const MAX_TEXT: u64 = 10 * 1024 * 1024;
+/// Di atas ukuran ini file dibuka baca-saja, karena editor menata seluruh isi
+/// sekaligus dan memakai RAM ratusan kali ukuran file.
+const LARGE: usize = 256 * 1024;
 
-pub fn is_text_file(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| TEXT_EXT.iter().any(|x| e.eq_ignore_ascii_case(x)))
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Encoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+impl Encoding {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16 LE",
+            Self::Utf16Be => "UTF-16 BE",
+        }
+    }
+
+    /// File biner atau enkode lain ditolak agar isinya tidak rusak saat disimpan.
+    fn decode(bytes: Vec<u8>) -> Option<(String, Self)> {
+        let utf16 = |rest: &[u8], read: fn([u8; 2]) -> u16| {
+            if rest.len() % 2 != 0 {
+                return None;
+            }
+            let units: Vec<u16> = rest.chunks_exact(2).map(|c| read([c[0], c[1]])).collect();
+            String::from_utf16(&units).ok()
+        };
+        let (text, encoding) = match bytes.as_slice() {
+            [0xff, 0xfe, rest @ ..] => (utf16(rest, u16::from_le_bytes)?, Self::Utf16Le),
+            [0xfe, 0xff, rest @ ..] => (utf16(rest, u16::from_be_bytes)?, Self::Utf16Be),
+            [0xef, 0xbb, 0xbf, rest @ ..] => (String::from_utf8(rest.to_vec()).ok()?, Self::Utf8Bom),
+            _ => (String::from_utf8(bytes).ok()?, Self::Utf8),
+        };
+        (!text.contains('\0')).then_some((text, encoding))
+    }
+
+    fn encode(self, text: &str) -> Vec<u8> {
+        match self {
+            Self::Utf8 => text.as_bytes().to_vec(),
+            Self::Utf8Bom => [&[0xef, 0xbb, 0xbf], text.as_bytes()].concat(),
+            Self::Utf16Le => [0xff, 0xfe]
+                .into_iter()
+                .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+                .collect(),
+            Self::Utf16Be => [0xfe, 0xff]
+                .into_iter()
+                .chain(text.encode_utf16().flat_map(u16::to_be_bytes))
+                .collect(),
+        }
+    }
 }
 
 /// Gabungkan path relatif dari dalam dokumen. Path absolut, drive, URL, dan
@@ -40,7 +88,9 @@ pub struct Document {
     saved: String,
     mtime: Option<SystemTime>,
     pub crlf: bool,
-    bom: bool,
+    pub encoding: Encoding,
+    /// Pengguna memilih tetap mengedit file besar.
+    pub force_edit: bool,
 }
 
 fn mtime_of(path: &Path) -> Option<SystemTime> {
@@ -56,24 +106,20 @@ impl Document {
             saved: String::new(),
             mtime: None,
             crlf: cfg!(windows),
-            bom: false,
+            encoding: Encoding::Utf8,
+            force_edit: false,
         }
     }
 
     pub fn load(id: u64, path: PathBuf) -> Result<Self, String> {
-        if !is_text_file(&path) {
-            return Err("Hanya file .md, .markdown, .mdx, atau .txt".into());
-        }
         let meta = fs::metadata(&path).map_err(|e| format!("Tidak bisa membuka file: {e}"))?;
         if meta.len() > MAX_TEXT {
             return Err("File lebih besar dari 10 MB".into());
         }
         let mtime = mtime_of(&path);
         let bytes = fs::read(&path).map_err(|e| format!("Tidak bisa membaca file: {e}"))?;
-        let raw = String::from_utf8(bytes)
-            .map_err(|_| "File bukan teks UTF-8, tidak dibuka agar isinya tidak rusak")?;
-        let bom = raw.starts_with('\u{feff}');
-        let body = raw.strip_prefix('\u{feff}').unwrap_or(&raw);
+        let (body, encoding) = Encoding::decode(bytes)
+            .ok_or("File biner atau bukan UTF-8/UTF-16, tidak dibuka agar isinya tidak rusak")?;
         let crlf = body.contains("\r\n");
         let text = body.replace("\r\n", "\n").replace('\r', "\n");
         Ok(Self {
@@ -83,8 +129,13 @@ impl Document {
             text,
             mtime,
             crlf,
-            bom,
+            encoding,
+            force_edit: false,
         })
+    }
+
+    pub fn read_only(&self) -> bool {
+        self.text.len() > LARGE && !self.force_edit
     }
 
     pub fn dirty(&self) -> bool {
@@ -100,11 +151,6 @@ impl Document {
 
     /// Simpan ke `target`. `force` = abaikan perubahan dari luar.
     pub fn save(&mut self, target: PathBuf, force: bool) -> Result<(), SaveError> {
-        if !is_text_file(&target) {
-            return Err(SaveError::Other(
-                "Nama file harus berakhiran .md, .markdown, .mdx, atau .txt".into(),
-            ));
-        }
         if !force && self.path.as_ref() == Some(&target) {
             if let (Some(old), Some(now)) = (self.mtime, mtime_of(&target)) {
                 if old != now {
@@ -116,16 +162,13 @@ impl Document {
         if self.crlf {
             body = body.replace('\n', "\r\n");
         }
-        if self.bom {
-            body.insert(0, '\u{feff}');
-        }
         // Tulis ke file sementara lalu ganti nama, agar file asli tidak terpotong bila gagal.
         let mut tmp = target.clone().into_os_string();
         tmp.push(format!(".{}.tmp", std::process::id()));
         let tmp = PathBuf::from(tmp);
         let result = (|| {
             let mut file = fs::File::create(&tmp)?;
-            file.write_all(body.as_bytes())?;
+            file.write_all(&self.encoding.encode(&body))?;
             file.sync_all()?;
             drop(file);
             fs::rename(&tmp, &target)
@@ -180,8 +223,43 @@ mod tests {
     }
 
     #[test]
-    fn hanya_teks_dan_path_relatif() {
-        assert!(Document::load(1, temp("x.exe")).is_err());
+    fn semua_ekstensi_teks_kecuali_biner() {
+        for (name, bytes) in [("a.py", &b"print(1)\n"[..]), ("Makefile", b"all:\n"), (".env", b"A=1")] {
+            let p = temp(name);
+            fs::write(&p, bytes).unwrap();
+            let mut d = Document::load(1, p.clone()).unwrap();
+            d.save(p.clone(), false).unwrap();
+            assert_eq!(fs::read(p).unwrap(), bytes);
+        }
+        let p = temp("x.exe");
+        fs::write(&p, b"MZ\x90\0\x03\0").unwrap();
+        assert!(Document::load(1, p).is_err());
+    }
+
+    #[test]
+    fn file_besar_baca_saja() {
+        let p = temp("besar.log");
+        fs::write(&p, "x".repeat(LARGE + 1)).unwrap();
+        let mut d = Document::load(1, p).unwrap();
+        assert!(d.read_only());
+        d.force_edit = true;
+        assert!(!d.read_only());
+    }
+
+    #[test]
+    fn utf16_dipertahankan() {
+        for bytes in [&b"\xff\xfea\0\r\0\n\0"[..], b"\xfe\xff\0a\0\r\0\n"] {
+            let p = temp("u.txt");
+            fs::write(&p, bytes).unwrap();
+            let mut d = Document::load(1, p.clone()).unwrap();
+            assert_eq!(d.text, "a\n");
+            d.save(p.clone(), false).unwrap();
+            assert_eq!(fs::read(p).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn path_relatif_saja() {
         let dir = temp("");
         assert!(join_relative(&dir, "a/b.png").is_some());
         for bad in ["\\\\srv\\a.png", "//srv/a.png", "/etc/a.png", "C:\\a.png", ""] {

@@ -1,16 +1,19 @@
 # Simple Editor Markdown (native)
 
-Editor file `.md` untuk Windows, ditulis dengan Rust dan egui. Tanpa WebView.
+Editor teks ringan untuk Windows, ditulis dengan Rust dan egui. Tanpa WebView.
 
 ## Menjalankan
     cargo run --release            # coba langsung
     cargo build --release          # hasil: target\release\simple-md.exe
 
 Jangan menilai RAM dari `cargo run` tanpa `--release`.
-File `.exe` bisa disalin ke mana saja. Agar klik dua kali membuka `.md`:
+File `.exe` bisa disalin ke mana saja. Agar klik dua kali membuka suatu jenis file:
 klik kanan file, Buka dengan, Pilih aplikasi lain, pilih `simple-md.exe`, lalu "Selalu".
 
 ## Fitur
+- Membuka semua file teks (UTF-8 dan UTF-16); file biner ditolak
+- Pratinjau: Markdown, HTML (disederhanakan), SVG, CSV/TSV (tabel), JSON (dirapikan)
+- File di atas 256 KB dibuka baca-saja agar hemat RAM, dengan tombol "Tetap edit". Batas 10 MB
 - Banyak tab, beberapa folder sekaligus dengan pohon direktori, seret-lepas file atau folder
 - Mode Baca, Berdampingan, Edit; nomor baris; cari dan ganti
 - Simpan mempertahankan CRLF/BOM dan memperingatkan perubahan dari luar
@@ -27,7 +30,8 @@ klik kanan file, Buka dengan, Pilih aplikasi lain, pilih `simple-md.exe`, lalu "
 
 ## Belum ada (ada di versi Tauri)
 Daftar isi, cetak/PDF, selaras gulir, installer. HTML di dalam `.md` tidak dirender,
-dan gambar dari internet ditampilkan sebagai tautan.
+gambar dari internet ditampilkan sebagai tautan, dan CSS/JavaScript halaman HTML
+hanya berlaku lewat tombol "Buka di browser".
 
 ## Uji
     cargo test

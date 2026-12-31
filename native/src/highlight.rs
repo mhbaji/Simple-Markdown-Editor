@@ -1,8 +1,11 @@
-//! Pewarnaan sintaks Markdown sederhana untuk editor.
+//! Pewarnaan sintaks sederhana untuk editor.
 
 use eframe::egui::{Color32, FontId, TextFormat, text::LayoutJob};
 
-pub fn job(text: &str, dark: bool, size: f32) -> LayoutJob {
+/// Di atas ukuran ini teks ditampilkan polos agar mengetik tetap lancar.
+const MAX_COLORED: usize = 300_000;
+
+pub fn job(text: &str, ext: &str, dark: bool, size: f32) -> LayoutJob {
     let pick = |d: (u8, u8, u8), l: (u8, u8, u8)| {
         let (r, g, b) = if dark { d } else { l };
         Color32::from_rgb(r, g, b)
@@ -19,6 +22,45 @@ pub fn job(text: &str, dark: bool, size: f32) -> LayoutJob {
             job.append(s, 0.0, TextFormat::simple(FontId::monospace(size), color));
         }
     };
+    if text.len() > MAX_COLORED {
+        add(text, normal);
+        return job;
+    }
+    if !matches!(ext, "" | "md" | "markdown" | "mdx") {
+        let comment: &[&str] = match ext {
+            "rs" | "js" | "jsx" | "ts" | "tsx" | "c" | "h" | "cpp" | "hpp" | "java" | "cs" | "go" | "kt" | "swift" | "dart" | "php" | "ino" | "scss" => &["//"],
+            "py" | "sh" | "yaml" | "yml" | "toml" | "ps1" | "rb" | "conf" | "env" | "gitignore" | "dockerfile" => &["#"],
+            "ini" => &[";", "#"],
+            "sql" | "lua" => &["--"],
+            "bat" | "cmd" => &["::", "REM ", "rem "],
+            "html" | "htm" | "xml" | "svg" | "xhtml" => &["<!--"],
+            _ => &[],
+        };
+        // Apostrof di Rust adalah lifetime, di teks biasa bagian dari kata.
+        let quotes: &[char] = match ext {
+            "rs" | "html" | "htm" | "xml" | "svg" | "xhtml" => &['"'],
+            "txt" | "log" | "csv" | "tsv" => &[],
+            _ => &['"', '\'', '`'],
+        };
+        for line in text.split_inclusive('\n') {
+            let t = line.trim_start();
+            if comment.iter().any(|c| t.starts_with(c)) {
+                add(line, muted);
+                continue;
+            }
+            let mut rest = line;
+            while let Some(i) = rest.find(quotes) {
+                let q = rest[i..].chars().next().unwrap_or('"');
+                let Some(n) = rest[i + 1..].find(q) else { break };
+                let end = i + n + 2;
+                add(&rest[..i], normal);
+                add(&rest[i..end], code);
+                rest = &rest[end..];
+            }
+            add(rest, normal);
+        }
+        return job;
+    }
     let mut fenced = false;
     for line in text.split_inclusive('\n') {
         let t = line.trim_start();
@@ -55,8 +97,10 @@ pub fn job(text: &str, dark: bool, size: f32) -> LayoutJob {
 mod tests {
     #[test]
     fn teks_tidak_berubah() {
-        for s in ["# a\n- b `c` [d](e) `\n```\nx\n```\n> q", "é [ ` 😀", ""] {
-            assert_eq!(super::job(s, true, 14.0).text, s);
+        for ext in ["md", "py", "rs", "txt", "html", "zzz"] {
+            for s in ["# a\n- b `c` [d](e) `\n```\nx\n```\n> q", "é [ ` 😀", "x = 'é' \"y\" '", ""] {
+                assert_eq!(super::job(s, ext, true, 14.0).text, s);
+            }
         }
     }
 }

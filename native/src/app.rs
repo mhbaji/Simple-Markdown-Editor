@@ -10,9 +10,10 @@ use eframe::egui::{
 use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::{
-    doc::{Document, SaveError, is_text_file, join_relative},
+    doc::{Document, SaveError, join_relative},
     highlight, preview,
     tree::{Action, Tree},
+    viewer::{self, Kind, Rendered},
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -50,10 +51,15 @@ pub struct App {
     quitting: bool,
     find: Find,
     scroll_to_cursor: bool,
+    /// Posisi awal tiap baris file besar (id dokumen, daftar posisi).
+    lines: Option<(u64, Vec<usize>)>,
+    jump_line: Option<usize>,
+    /// Lanjutan pencarian di file besar: (id dokumen, posisi byte).
+    found: (u64, usize),
     md_cache: CommonMarkCache,
     /// Hasil pewarnaan dan pratinjau terakhir, agar tidak dihitung tiap frame.
     job: Option<(u64, LayoutJob)>,
-    rendered: Option<(u64, String)>,
+    rendered: Option<(u64, Rendered)>,
     title: String,
     theme: egui::ThemePreference,
 }
@@ -104,6 +110,9 @@ impl App {
             quitting: false,
             find: Find::default(),
             scroll_to_cursor: false,
+            lines: None,
+            jump_line: None,
+            found: (0, 0),
             md_cache: CommonMarkCache::default(),
             job: None,
             rendered: None,
@@ -159,6 +168,25 @@ impl App {
         }
     }
 
+    fn kind(&self) -> Kind {
+        viewer::kind_of(self.docs.get(self.active).and_then(|d| d.path.as_deref()))
+    }
+
+    /// Pratinjau Markdown/HTML menata seluruh isi, jadi dimatikan untuk file besar.
+    fn previewable(&self) -> bool {
+        let large = self.docs.get(self.active).is_some_and(Document::read_only);
+        match self.kind() {
+            Kind::Plain => false,
+            Kind::Markdown | Kind::Html => !large,
+            _ => true,
+        }
+    }
+
+    /// File tanpa pratinjau selalu tampil sebagai editor.
+    fn view_mode(&self) -> Mode {
+        if self.previewable() { self.mode } else { Mode::Edit }
+    }
+
     fn push(&mut self, doc: Document) {
         self.next_id += 1;
         self.docs.push(doc);
@@ -173,9 +201,7 @@ impl App {
     }
 
     fn pick_files(&mut self) {
-        let files = rfd::FileDialog::new()
-            .add_filter("Markdown", crate::doc::TEXT_EXT)
-            .pick_files();
+        let files = rfd::FileDialog::new().pick_files();
         for p in files.unwrap_or_default() {
             self.open_path(p);
         }
@@ -197,7 +223,6 @@ impl App {
             (Some(p), false) => p.clone(),
             _ => {
                 let mut dialog = rfd::FileDialog::new()
-                    .add_filter("Markdown", crate::doc::TEXT_EXT)
                     .set_file_name(format!("{}{}", doc.name(), if doc.path.is_none() { ".md" } else { "" }));
                 if let Some(dir) = self.tree.root_for(doc.path.as_deref()) {
                     dialog = dialog.set_directory(dir);
@@ -237,6 +262,7 @@ impl App {
         self.md_cache = CommonMarkCache::default();
         self.job = None;
         self.rendered = None;
+        self.lines = None;
     }
 
     fn request_close(&mut self, ctx: &egui::Context, i: usize) {
@@ -299,12 +325,21 @@ impl App {
         if q.is_empty() {
             return;
         }
+        if doc.read_only() {
+            let start = if self.found.0 == doc.id { self.found.1 } else { 0 };
+            let found = doc.text.get(start..).and_then(|t| t.find(q)).map(|i| i + start).or_else(|| doc.text.find(q));
+            if let Some(i) = found {
+                self.found = (doc.id, i + q.len());
+                self.jump_line = Some(doc.text[..i].matches('\n').count());
+            }
+            return;
+        }
         let from = byte_at(&doc.text, end);
         let found = doc.text[from..].find(q).map(|i| i + from).or_else(|| doc.text.find(q));
         if let Some(i) = found {
             let a = doc.text[..i].chars().count();
             let b = a + q.chars().count();
-            if self.mode == Mode::Read {
+            if self.view_mode() == Mode::Read {
                 self.mode = Mode::Split;
             }
             self.select(ctx, a, b);
@@ -313,7 +348,7 @@ impl App {
 
     fn replace_one(&mut self, ctx: &egui::Context) {
         let (a, b) = self.selection(ctx);
-        if let Some(doc) = self.docs.get_mut(self.active) {
+        if let Some(doc) = self.docs.get_mut(self.active).filter(|d| !d.read_only()) {
             let (from, to) = (byte_at(&doc.text, a), byte_at(&doc.text, b));
             if from < to && doc.text[from..to] == self.find.query {
                 doc.text.replace_range(from..to, &self.find.replace);
@@ -373,7 +408,7 @@ impl App {
         if self.find.open && key(Modifiers::NONE, Key::Escape) {
             self.find.open = false;
         }
-        if self.editor_id().is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
+        if self.kind() == Kind::Markdown && self.editor_id().is_some_and(|id| ctx.memory(|m| m.has_focus(id))) {
             if key(cmd, Key::B) {
                 self.wrap(ctx, "**");
             }
@@ -424,13 +459,34 @@ impl App {
                     ui.ctx().set_theme(if dark { egui::Theme::Light } else { egui::Theme::Dark });
                 }
                 ui.add_space(8.0);
-                self.mode_switch(ui, compact);
+                let previewable = !has_doc || self.previewable();
+                ui.add_enabled_ui(previewable, |ui| self.mode_switch(ui, compact))
+                    .response
+                    .on_disabled_hover_text("Format ini tidak punya pratinjau");
+                if self.kind() == Kind::Html {
+                    ui.add_space(8.0);
+                    self.browser_button(ui, compact);
+                }
             });
         });
     }
 
+    /// Pratinjau HTML di aplikasi disederhanakan; tampilan penuh ada di peramban.
+    fn browser_button(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let path = self.docs.get(self.active).and_then(|d| d.path.clone());
+        let tip = "Buka versi tersimpan di peramban. Skrip di halaman itu akan dijalankan.";
+        if tool_button(ui, "🌐", "Buka di browser", tip, compact, false).clicked() {
+            if let Some(p) = path {
+                if let Err(e) = open::that_detached(p) {
+                    self.dialog = Some(Dialog::Error(e.to_string()));
+                }
+            }
+        }
+    }
+
     /// Tiga mode dalam satu bingkai. Dipanggil dari tata letak kanan-ke-kiri.
     fn mode_switch(&mut self, ui: &mut egui::Ui, compact: bool) {
+        let has_doc = !self.docs.is_empty();
         egui::Frame::NONE
             .fill(ui.visuals().extreme_bg_color)
             .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
@@ -444,7 +500,8 @@ impl App {
                     (Mode::Split, "📑", "Berdampingan", "Ctrl+2"),
                     (Mode::Read, "📖", "Baca", "Ctrl+1"),
                 ] {
-                    if tool_button(ui, icon, name, tip, compact, self.mode == mode).clicked() {
+                    let active = if has_doc { self.view_mode() } else { self.mode };
+                    if tool_button(ui, icon, name, tip, compact, active == mode).clicked() {
                         self.mode = mode;
                     }
                 }
@@ -524,7 +581,7 @@ impl App {
                 self.replace_one(ui.ctx());
             }
             if ui.button("Semua").clicked() && !self.find.query.is_empty() {
-                if let Some(d) = self.docs.get_mut(self.active) {
+                if let Some(d) = self.docs.get_mut(self.active).filter(|d| !d.read_only()) {
                     d.text = d.text.replace(&self.find.query, &self.find.replace);
                 }
             }
@@ -534,17 +591,73 @@ impl App {
         });
     }
 
+    /// Tampilan hemat RAM untuk file besar: hanya baris yang terlihat yang ditata.
+    fn large_view(&mut self, ui: &mut egui::Ui) {
+        let Some(doc) = self.docs.get_mut(self.active) else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!(
+                "File besar ({:.1} MB), dibuka baca-saja agar hemat RAM.",
+                doc.text.len() as f32 / 1_048_576.0
+            ));
+            let hint = "Bisa memakai ratusan MB RAM dan terasa lambat";
+            if ui.button("Tetap edit").on_hover_text(hint).clicked() {
+                doc.force_edit = true;
+            }
+        });
+        ui.separator();
+        if self.lines.as_ref().is_none_or(|(id, _)| *id != doc.id) {
+            let starts = std::iter::once(0)
+                .chain(doc.text.match_indices('\n').map(|(i, _)| i + 1))
+                .collect();
+            self.lines = Some((doc.id, starts));
+        }
+        let Some((_, starts)) = &self.lines else {
+            return;
+        };
+        let height = ui.fonts_mut(|f| f.row_height(&egui::FontId::monospace(FONT_SIZE)));
+        let mut area = egui::ScrollArea::both()
+            .id_salt(("large", doc.id))
+            .auto_shrink([false, false]);
+        if let Some(line) = self.jump_line.take() {
+            let step = height + ui.spacing().item_spacing.y;
+            area = area.vertical_scroll_offset(line.saturating_sub(5) as f32 * step);
+        }
+        area.show_rows(ui, height, starts.len(), |ui, range| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for i in range {
+                let end = starts.get(i + 1).map_or(doc.text.len(), |n| n - 1);
+                // Baris yang sangat panjang (mis. JSON diperkecil) dipotong.
+                let line: String = doc.text[starts[i]..end].chars().take(2000).collect();
+                ui.horizontal(|ui| {
+                    ui.weak(egui::RichText::new(format!("{:>7}", i + 1)).monospace());
+                    ui.label(egui::RichText::new(line).monospace().size(FONT_SIZE));
+                });
+            }
+        });
+    }
+
     fn editor(&mut self, ui: &mut egui::Ui) {
+        if self.docs.get(self.active).is_some_and(Document::read_only) {
+            return self.large_view(ui);
+        }
         let dark = ui.visuals().dark_mode;
         let Some(doc) = self.docs.get_mut(self.active) else {
             return;
         };
         let id = egui::Id::unique(("editor", doc.id));
+        // Nama seperti "Makefile" atau ".env" tidak punya ekstensi.
+        let ext = doc.path.as_deref().map_or_else(String::new, |p| {
+            p.extension()
+                .or_else(|| p.file_name())
+                .map_or_else(String::new, |e| e.to_string_lossy().trim_start_matches('.').to_ascii_lowercase())
+        });
         let cache = &mut self.job;
         let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, width: f32| {
-            let key = hash_of((text.as_str(), dark));
+            let key = hash_of((text.as_str(), &ext, dark));
             if cache.as_ref().is_none_or(|(k, _)| *k != key) {
-                *cache = Some((key, highlight::job(text.as_str(), dark, FONT_SIZE)));
+                *cache = Some((key, highlight::job(text.as_str(), &ext, dark, FONT_SIZE)));
             }
             let mut job = cache.as_ref().map(|(_, j)| j.clone()).unwrap_or_default();
             job.wrap.max_width = width;
@@ -598,35 +711,37 @@ impl App {
     }
 
     fn preview(&mut self, ui: &mut egui::Ui) {
+        let kind = self.kind();
         let Some(doc) = self.docs.get(self.active) else {
             return;
         };
         let dir = doc.path.as_deref().and_then(Path::parent);
-        let key = hash_of((&doc.text, dir));
+        let key = hash_of((&doc.text, &doc.path));
         if self.rendered.as_ref().is_none_or(|(k, _)| *k != key) {
-            self.rendered = Some((key, preview::prepare(&doc.text, dir)));
+            self.rendered = Some((key, viewer::render(ui.ctx(), kind, &doc.text, dir)));
         }
-        let Some((_, text)) = &self.rendered else {
+        let Some((_, rendered)) = &self.rendered else {
             return;
         };
         let cache = &mut self.md_cache;
-        egui::ScrollArea::vertical()
-            .id_salt(("preview", doc.id))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
-                    let width = ui.available_width().min(820.0);
-                    ui.set_max_width(width);
-                    CommonMarkViewer::new()
-                        .max_image_width(Some(width as usize))
-                        .show(ui, cache, text);
+        ui.push_id(("preview", doc.id), |ui| match rendered {
+            Rendered::Markdown(text) => {
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    egui::Frame::NONE.inner_margin(12.0).show(ui, |ui| {
+                        let width = ui.available_width().min(820.0);
+                        ui.set_max_width(width);
+                        CommonMarkViewer::new()
+                            .max_image_width(Some(width as usize))
+                            .show(ui, cache, text);
+                    });
                 });
-            });
+            }
+            other => viewer::show(ui, other),
+        });
         self.follow_links(ui.ctx());
     }
 
-    /// Tautan web dibuka di peramban, tautan ke file .md dibuka sebagai tab.
-    /// Selain itu (mis. .exe) sengaja diabaikan.
+    /// Tautan web dibuka di peramban, tautan ke file lokal dibuka sebagai tab.
     fn follow_links(&mut self, ctx: &egui::Context) {
         let mut urls = Vec::new();
         ctx.output_mut(|o| {
@@ -649,7 +764,8 @@ impl App {
             let rel = preview::percent_decode(url.split(['#', '?']).next().unwrap_or(""));
             let dir = self.docs.get(self.active).and_then(|d| d.path.as_deref()?.parent());
             if let Some(p) = dir.and_then(|d| join_relative(d, &rel)) {
-                if is_text_file(&p) {
+                // Hanya dibuka sebagai teks di editor, tidak pernah dijalankan.
+                if p.is_file() {
                     self.open_path(p);
                 }
             }
@@ -782,10 +898,11 @@ impl eframe::App for App {
             ui.horizontal(|ui| match self.docs.get(self.active) {
                 Some(d) => {
                     ui.small(format!(
-                        "{} kata, {} baris, {}",
+                        "{} kata, {} baris, {}, {}",
                         d.text.split_whitespace().count(),
                         d.text.split('\n').count(),
                         if d.crlf { "CRLF" } else { "LF" },
+                        d.encoding.label(),
                     ));
                 }
                 None => {
@@ -805,7 +922,7 @@ impl eframe::App for App {
                 egui::Panel::top("find").show(ui, |ui| self.find_bar(ui));
             }
         }
-        if self.mode == Mode::Split && !self.docs.is_empty() {
+        if self.view_mode() == Mode::Split && !self.docs.is_empty() {
             let width = ui.available_width();
             let half = width / 2.0;
             egui::Panel::right("split")
@@ -820,7 +937,7 @@ impl eframe::App for App {
                 ui.centered_and_justified(|ui| {
                     ui.weak("Buka file (Ctrl+O), tambah folder (Ctrl+Shift+O), atau seret ke sini.");
                 });
-            } else if self.mode == Mode::Read {
+            } else if self.view_mode() == Mode::Read {
                 self.preview(ui);
             } else {
                 self.editor(ui);

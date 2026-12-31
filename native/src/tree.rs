@@ -8,8 +8,6 @@ use std::{
 
 use eframe::egui::{self, collapsing_header::CollapsingState};
 
-use crate::doc::is_text_file;
-
 #[derive(Clone)]
 struct Entry {
     path: PathBuf,
@@ -27,8 +25,8 @@ fn list(dir: &Path) -> Vec<Entry> {
             let name = e.file_name().to_string_lossy().into_owned();
             let path = e.path();
             let dir = path.is_dir();
-            let hidden = name.starts_with('.') || (dir && matches!(name.as_str(), "node_modules" | "target"));
-            (!hidden && (dir || is_text_file(&path))).then_some(Entry { path, name, dir })
+            let hidden = dir && matches!(name.as_str(), ".git" | "node_modules" | "target");
+            (!hidden).then_some(Entry { path, name, dir })
         })
         .collect();
     entries.sort_by_cached_key(|e| (!e.dir, e.name.to_lowercase()));
@@ -106,7 +104,7 @@ impl Tree {
     fn show_dir(&mut self, ui: &mut egui::Ui, dir: &Path, active: Option<&Path>, action: &mut Option<Action>) {
         let entries = self.cache.entry(dir.to_path_buf()).or_insert_with(|| list(dir)).clone();
         if entries.is_empty() {
-            ui.weak("(tidak ada file teks)");
+            ui.weak("(kosong)");
         }
         for e in entries {
             if e.dir {
@@ -128,7 +126,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_dulu_lalu_file_teks_saja() {
+    fn folder_dulu_lalu_semua_file() {
         let d = std::env::temp_dir().join(format!("smd-tree-{}", std::process::id()));
         for sub in ["zsub", ".git", "node_modules"] {
             fs::create_dir_all(d.join(sub)).unwrap();
@@ -137,7 +135,7 @@ mod tests {
             fs::write(d.join(f), "").unwrap();
         }
         let names: Vec<_> = list(&d).into_iter().map(|e| e.name).collect();
-        assert_eq!(names, ["zsub", "A.md", "b.md"]);
+        assert_eq!(names, ["zsub", "A.md", "b.md", "x.png"]);
     }
 
     #[test]

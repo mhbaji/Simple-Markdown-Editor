@@ -6,6 +6,7 @@ mod doc;
 mod highlight;
 mod preview;
 mod tree;
+mod viewer;
 
 use eframe::egui;
 
