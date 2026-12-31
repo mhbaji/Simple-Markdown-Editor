@@ -16,6 +16,8 @@ klik kanan file, Buka dengan, Pilih aplikasi lain, pilih `simple-md.exe`, lalu "
 Lalu pilih di Settings > Apps > Default apps. Jalankan lagi setelah build ulang.
 
 ## Fitur
+- Satu jendela: klik dua kali file saat aplikasi terbuka menambah tab
+- Tab yang belum ditutup dibuka lagi saat aplikasi dijalankan kembali
 - Membuka semua file teks (UTF-8 dan UTF-16); file biner ditolak
 - Pratinjau: Markdown, HTML (disederhanakan), SVG, CSV/TSV (tabel), JSON (dirapikan)
 - File di atas 256 KB dibuka baca-saja agar hemat RAM, dengan tombol "Tetap edit". Batas 10 MB

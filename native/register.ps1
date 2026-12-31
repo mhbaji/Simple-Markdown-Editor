@@ -42,7 +42,11 @@ if (-not (Test-Path $Exe)) {
     throw "Tidak menemukan $Exe. Jalankan 'cargo build --release' dulu, atau beri -Exe <lokasi simple-md.exe>."
 }
 New-Item -ItemType Directory -Force $dir | Out-Null
-Copy-Item $Exe $target -Force
+try {
+    Copy-Item $Exe $target -Force
+} catch {
+    throw "Gagal menyalin. Tutup dulu semua jendela $appName, lalu jalankan skrip ini lagi."
+}
 $command = "`"$target`" `"%1`""
 
 Set-Key "Software\Classes\$progId" '' "Dokumen $appName"

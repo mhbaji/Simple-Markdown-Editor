@@ -1,6 +1,7 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 use eframe::egui::{
@@ -11,7 +12,7 @@ use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
 
 use crate::{
     doc::{Document, SaveError, join_relative},
-    highlight, preview,
+    highlight, instance, preview,
     tree::{Action, Tree},
     viewer::{self, Kind, Rendered},
 };
@@ -62,6 +63,8 @@ pub struct App {
     rendered: Option<(u64, Rendered)>,
     title: String,
     theme: egui::ThemePreference,
+    /// File kiriman dari peluncuran berikutnya (klik dua kali saat sudah terbuka).
+    incoming: mpsc::Receiver<Vec<PathBuf>>,
 }
 
 fn hash_of(value: impl Hash) -> u64 {
@@ -88,7 +91,16 @@ fn system_fonts(ctx: &egui::Context) {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, args: Vec<PathBuf>) -> Self {
+    pub fn new(
+        cc: &eframe::CreationContext<'_>,
+        args: Vec<PathBuf>,
+        primary: Option<instance::Primary>,
+    ) -> Self {
+        let (sender, incoming) = mpsc::channel();
+        if let Some(primary) = primary {
+            let ctx = cc.egui_ctx.clone();
+            primary.serve(sender, move || ctx.request_repaint());
+        }
         egui_extras::install_image_loaders(&cc.egui_ctx);
         system_fonts(&cc.egui_ctx);
         cc.egui_ctx.all_styles_mut(|style| {
@@ -118,6 +130,7 @@ impl App {
             rendered: None,
             title: String::new(),
             theme: egui::ThemePreference::System,
+            incoming,
         };
         if let Some(s) = cc.storage {
             app.mode = match s.get_string("mode").as_deref() {
@@ -139,6 +152,13 @@ impl App {
                 }
             }
         }
+        // Buka lagi tab yang belum ditutup pengguna. File yang sudah hilang dilewati.
+        if let Some(s) = cc.storage {
+            app.restore(
+                &s.get_string("session").unwrap_or_default(),
+                s.get_string("active").as_deref(),
+            );
+        }
         let opened_file = args.iter().any(|p| p.is_file());
         for p in args {
             app.open_path(p);
@@ -147,6 +167,31 @@ impl App {
             app.mode = Mode::Read; // klik dua kali file: langsung mode baca
         }
         app
+    }
+
+    // ---------- Sesi ----------
+
+    fn session(&self) -> (String, String) {
+        let paths: Vec<_> = self
+            .docs
+            .iter()
+            .filter_map(|d| d.path.as_deref().map(Path::to_string_lossy))
+            .collect();
+        let active = self.docs.get(self.active).and_then(|d| d.path.as_deref());
+        (paths.join("\n"), active.map_or_else(String::new, |p| p.to_string_lossy().into_owned()))
+    }
+
+    fn restore(&mut self, session: &str, active: Option<&str>) {
+        for path in session.lines().map(PathBuf::from).filter(|p| p.is_file()) {
+            match Document::load(self.next_id, path) {
+                Ok(doc) => self.push(doc),
+                Err(_) => continue,
+            }
+        }
+        let active = active.map(Path::new);
+        if let Some(i) = self.docs.iter().position(|d| d.path.as_deref() == active) {
+            self.active = i;
+        }
     }
 
     // ---------- File ----------
@@ -877,6 +922,17 @@ fn byte_at(text: &str, chars: usize) -> usize {
 }
 
 impl eframe::App for App {
+    /// Dipanggil juga saat jendela diminimalkan.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        while let Ok(paths) = self.incoming.try_recv() {
+            for p in paths {
+                self.open_path(p);
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) && !self.quitting && self.docs.iter().any(Document::dirty) {
@@ -964,6 +1020,9 @@ impl eframe::App for App {
             Mode::Edit => "edit",
         };
         storage.set_string("mode", mode.into());
+        let (session, active) = self.session();
+        storage.set_string("session", session);
+        storage.set_string("active", active);
         let theme = match self.theme {
             egui::ThemePreference::Dark => "dark",
             egui::ThemePreference::Light => "light",
